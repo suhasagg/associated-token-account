@@ -120,6 +120,32 @@ pub fn create_associated_token_account_idempotent(
     )
 }
 
+/// Checks that an instruction exactly matches a caller-approved ATA creation intent.
+///
+/// This is an offline structural check, not a simulation or an account-state
+/// validation. The caller must independently approve the funding address,
+/// wallet, mint and token program. Legacy empty-data creation instructions
+/// and instructions with additional accounts are intentionally not accepted.
+pub fn matches_associated_token_account_creation(
+    instruction: &Instruction,
+    funding_address: &Pubkey,
+    wallet_address: &Pubkey,
+    token_mint_address: &Pubkey,
+    token_program_id: &Pubkey,
+    idempotent: bool,
+) -> bool {
+    let expected = build_associated_token_account_instruction(
+        funding_address,
+        wallet_address,
+        token_mint_address,
+        token_program_id,
+        u8::from(idempotent),
+    );
+    instruction.program_id == expected.program_id
+        && instruction.accounts == expected.accounts
+        && instruction.data == expected.data
+}
+
 /// Creates a `RecoverNested` instruction
 pub fn recover_nested(
     wallet_address: &Pubkey,
@@ -161,6 +187,46 @@ pub fn recover_nested(
 #[cfg(test)]
 mod tests {
     use {super::*, solana_sdk_ids::system_program};
+
+    #[test]
+    fn matches_creation_intent_only() {
+        let funding = Pubkey::new_unique();
+        let wallet = Pubkey::new_unique();
+        let mint = Pubkey::new_unique();
+        let token_program = Pubkey::new_unique();
+        for idempotent in [false, true] {
+            let original = build_associated_token_account_instruction(
+                &funding, &wallet, &mint, &token_program, u8::from(idempotent),
+            );
+            let matches = |ix: &Instruction| {
+                matches_associated_token_account_creation(
+                    ix, &funding, &wallet, &mint, &token_program, idempotent,
+                )
+            };
+            assert!(matches(&original));
+            let mut altered = original.clone();
+            altered.accounts[1].pubkey = Pubkey::new_unique();
+            assert!(!matches(&altered));
+            let mut altered = original.clone();
+            altered.accounts[2].is_writable = true;
+            assert!(!matches(&altered));
+            let mut altered = original.clone();
+            altered.accounts[0].is_signer = false;
+            assert!(!matches(&altered));
+            let mut altered = original.clone();
+            altered.program_id = Pubkey::new_unique();
+            assert!(!matches(&altered));
+            let mut altered = original.clone();
+            altered.data = vec![2];
+            assert!(!matches(&altered));
+            let mut altered = original.clone();
+            altered.data.clear();
+            assert!(!matches(&altered));
+            assert!(!matches_associated_token_account_creation(
+                &original, &funding, &wallet, &mint, &token_program, !idempotent,
+            ));
+        }
+    }
 
     #[test]
     fn system_program_id() {
